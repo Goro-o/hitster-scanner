@@ -61,7 +61,9 @@ body{
 .user-info{display:flex;align-items:center;gap:8px;padding:12px;background:#1a1a1a;border-radius:12px;margin-top:8px}
 .user-info .name{flex:1;font-size:0.9rem}
 .user-info .logout{background:none;border:1px solid #444;border-radius:8px;color:#888;padding:6px 12px;font-size:0.75rem;cursor:pointer}
-.err-msg{background:#331111;border:1px solid #662222;border-radius:12px;padding:14px;color:#ff8888;font-size:0.85rem;text-align:center;margin-top:12px}
+.err-msg{background:#331111;border:1px solid #662222;border-radius:12px;padding:14px;color:#ff8888;font-size:0.85rem;text-align:center;margin:0 auto;max-width:360px;box-shadow:0 4px 20px rgba(0,0,0,0.6)}
+/* エラー表示は設定画面・スキャン画面のどちらでも見えるよう、画面の手前に固定する */
+#err-box{position:fixed;left:16px;right:16px;top:56px;z-index:100;pointer-events:none}
 
 /* Scanner */
 #scanner-area{flex:1;position:relative;overflow:hidden}
@@ -151,7 +153,6 @@ body{
         </div>
         <button class="btn-sp btn-start" id="btn-start">スキャナーを起動</button>
       </div>
-      <div id="err-box"></div>
     </div>
     <div class="card">
       <h2>再生モード</h2>
@@ -197,6 +198,9 @@ body{
   <div id="status">準備中...</div>
 </div>
 
+<!-- ===== 画面共通 ===== -->
+<div id="err-box"></div>
+
 <!-- Spotify Web Playback SDK -->
 <script src="https://sdk.scdn.co/spotify-player.js"></script>
 <script>
@@ -232,10 +236,18 @@ function showScreen(name) {
   $(name).classList.add('active');
 }
 function setStatus(t) { $('status').textContent = t; }
+let errTimer = null;
 function showErr(m) {
-  $('err-box').innerHTML = '<div class="err-msg">' + m + '</div>';
-  setTimeout(() => $('err-box').innerHTML = '', 6000);
+  const box = $('err-box');
+  const msg = document.createElement('div');
+  msg.className = 'err-msg';
+  msg.textContent = m;
+  box.textContent = '';
+  box.appendChild(msg);
+  clearTimeout(errTimer);
+  errTimer = setTimeout(() => { box.textContent = ''; }, 6000);
 }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ==================== PKCE AUTH ====================
 function rndStr(n) {
@@ -398,6 +410,26 @@ async function findDeviceWithRetry() {
   return null;
 }
 
+// スマホの Spotify アプリなど、端末によっては play に付けた開始位置（position_ms）が無視され、
+// 曲の頭から鳴ることがある。実際の再生位置を確かめ、頭から鳴っていたら指定位置へシークし直す
+async function ensurePosition(dev, posMs) {
+  if (posMs < 3000) return;
+  let seeks = 0;
+  for (let i = 0; i < 8 && seeks < 3; i++) {
+    await sleep(i === 0 ? 300 : 500);
+    try {
+      const t = await ensureToken();
+      const r = await fetch('https://api.spotify.com/v1/me/player', { headers: { Authorization: 'Bearer ' + t } });
+      if (r.status !== 200) continue;
+      const st = await r.json();
+      if (!st.is_playing || typeof st.progress_ms !== 'number') continue; // まだ鳴り始めていない
+      if (st.progress_ms >= posMs - 1500) return;                         // 指定位置から鳴っている
+      await apiPut('https://api.spotify.com/v1/me/player/seek?position_ms=' + posMs + '&device_id=' + dev);
+      seeks++;
+    } catch { /* 位置合わせに失敗しても、再生そのものは続ける */ }
+  }
+}
+
 async function playTrack(trackId) {
   const dev = await findDeviceWithRetry();
   if (!dev) {
@@ -408,7 +440,7 @@ async function playTrack(trackId) {
     let posMs = 0;
     if (mode() === 'random30s') {
       const info = await apiGet('https://api.spotify.com/v1/tracks/' + trackId);
-      const dur = info.duration_ms;
+      const dur = Number(info.duration_ms) || 0;
       const maxS = Math.max(0, dur - 30000);
       posMs = Math.floor(Math.random() * maxS);
     }
@@ -423,6 +455,7 @@ async function playTrack(trackId) {
     playbackFinished = false;
     setStatus(isMobile ? 'Spotify アプリで再生中' : 'ブラウザで再生中');
     if (mode() === 'random30s') {
+      await ensurePosition(dev, posMs); // 30 秒は、位置が合ってから数え始める
       timerRemainingMs = 30000;
       timerStartedAt = Date.now();
       playTimer = setTimeout(() => onPlaybackFinished(), 30000);
@@ -531,9 +564,18 @@ function startEndPoll() {
 async function openCamera() {
   closeCamera();
   try {
+    // 解像度は高めに取る。QR が小さく写っていても読めるので、ピントが合う距離まで離して構えられる
     cameraStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
     });
+    // 対応している端末では、カードを動かしてもピントを合わせ続ける設定にする
+    try {
+      const track = cameraStream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.focusMode && caps.focusMode.includes('continuous')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+      }
+    } catch { /* 設定できない端末ではそのまま使う */ }
     $('video').srcObject = cameraStream;
     await $('video').play();
     return true;
@@ -546,14 +588,70 @@ function closeCamera() {
   $('video').srcObject = null;
 }
 
+// ---- QR 読み取りの準備 ----
+// Android の Chrome などは、ブラウザ内蔵の読み取り機能（BarcodeDetector）を使う。
+// iPhone（Safari も Chrome も）や Firefox には無いので、同梱のライブラリ（lib/）で読む。
+// URL に ?reader=zxing を付けると、内蔵がある端末でも同梱ライブラリのほうを試せる
+const FORCE_ZXING = new URLSearchParams(location.search).get('reader') === 'zxing';
+let detectorPromise = null;
+let detectorKind = '';
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error(src + ' を読み込めません'));
+    document.head.appendChild(s);
+  });
+}
+
+async function nativeDetectorUsable() {
+  if (FORCE_ZXING || !('BarcodeDetector' in window)) return false;
+  try { return (await BarcodeDetector.getSupportedFormats()).includes('qr_code'); } catch { return false; }
+}
+
+async function createDetector() {
+  if (await nativeDetectorUsable()) {
+    detectorKind = '内蔵';
+    return new BarcodeDetector({ formats: ['qr_code'] });
+  }
+  await loadScript('lib/barcode-detector.js');
+  // 読み取りの本体（wasm）も、外部の配信サーバーではなく同梱のファイルを使う
+  BarcodeDetectionAPI.prepareZXingModule({
+    overrides: {
+      locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('lib/' + path, document.baseURI).href : prefix + path,
+    },
+  });
+  detectorKind = '同梱';
+  return new BarcodeDetectionAPI.BarcodeDetector({ formats: ['qr_code'] });
+}
+
+function getDetector() {
+  if (!detectorPromise) detectorPromise = createDetector().catch(e => { detectorPromise = null; throw e; });
+  return detectorPromise;
+}
+
+let scanSeq = 0;        // 読み取りループの世代。古いループを止めるのに使う
+let scanStartedAt = 0;  // 読み取りにかかった時間の計測用
+
 async function startScan() {
-  if (!('BarcodeDetector' in window)) { setStatus('QR読み取り非対応。Chrome をお使いください。'); return; }
-  const det = new BarcodeDetector({ formats: ['qr_code'] });
+  const seq = ++scanSeq;
+  let det;
+  try {
+    setStatus('QR 読み取りを準備中...');
+    det = await getDetector();
+  } catch (e) {
+    setStatus('QR 読み取りを準備できません（' + e.message + '）');
+    return;
+  }
+  if (seq !== scanSeq || !cameraStream) return; // 準備中に画面を離れた・別のループが始まった
   scanning = true;
+  scanStartedAt = performance.now();
   setStatus('QRコードにカメラを向けてください');
   const vid = $('video');
   const loop = async () => {
-    if (!scanning) return;
+    if (!scanning || seq !== scanSeq) return;
     try {
       const codes = await det.detect(vid);
       for (const c of codes) {
@@ -573,6 +671,7 @@ function extractId(url) {
 }
 
 async function onDetected(tid) {
+  const scanMs = performance.now() - scanStartedAt;
   scanning = false;
   closeCamera();
   detectedTrackId = tid;
@@ -580,12 +679,18 @@ async function onDetected(tid) {
   $('guide').classList.add('found','hidden');
   $('loading').classList.add('active');
   setStatus('QRコード検出 - 再生開始...');
+  const playStartedAt = performance.now();
   const ok = await playTrack(tid);
+  const playMs = performance.now() - playStartedAt;
   $('loading').classList.remove('active');
   if (ok) {
     $('playing').classList.add('active');
     if (mode() === 'full') $('timer-display').textContent = '';
+    // どこで時間がかかっているかを確かめられるよう、所要時間を出しておく
+    const sec = ms => (ms / 1000).toFixed(1) + '秒';
+    setStatus($('status').textContent + '（読み取り ' + sec(scanMs) + '・再生開始 ' + sec(playMs) + '・' + detectorKind + '）');
   } else {
+    setStatus('再生できませんでした。「再生」でもう一度試せます');
     $('panel').classList.add('show');
   }
 }
