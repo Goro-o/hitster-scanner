@@ -161,6 +161,14 @@ body{
         <button id="m-rand" data-mode="random30s">ランダム30秒</button>
       </div>
     </div>
+    <div class="card" id="sec-target">
+      <h2>再生する場所</h2>
+      <div class="mode-toggle">
+        <button class="active" data-target="app">Spotify アプリ</button>
+        <button data-target="browser">このブラウザ（試験中）</button>
+      </div>
+      <p style="margin-top:8px;font-size:0.75rem;color:#888">ランダム30秒で曲の冒頭が一瞬聞こえるときは「このブラウザ」を試してください。画面を消すと音が止まることがあります。</p>
+    </div>
     <details style="width:100%;max-width:360px">
       <summary style="color:#555;font-size:0.75rem;cursor:pointer">詳細設定</summary>
       <div class="card" style="margin-top:8px">
@@ -361,6 +369,8 @@ async function initPlayer() {
     spPlayer.addListener('initialization_error', () => { webDeviceId = null; });
     spPlayer.addListener('authentication_error', () => { webDeviceId = null; });
     spPlayer.addListener('account_error', () => { webDeviceId = null; });
+    // スマホのブラウザが、操作なしで音を出すのを止めたとき
+    spPlayer.addListener('autoplay_failed', () => showErr('ブラウザに音を止められました。「一時停止」→「再開」を押すと鳴ります。'));
     spPlayer.addListener('player_state_changed', state => {
       if (!state || playbackFinished || isPaused || expectingPause) return;
       if (mode() === 'full' && state.paused && $('playing').classList.contains('active')) {
@@ -375,9 +385,22 @@ async function initPlayer() {
 const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 // 再生デバイスの情報: { id, sdk（このブラウザ自身で鳴らす）, supportsVolume, volume（0〜100） }
+// スマホは既定で Spotify アプリに鳴らしてもらう。設定で「このブラウザ」を選ぶと、PC と同じくブラウザ自身で鳴らす。
+// ブラウザ自身で鳴らすと音量を確実に操作できるので、ランダム再生で曲の頭が聞こえない
+const playTarget = () => localStorage.getItem('play_target') || 'app';
+const useBrowser = () => !isMobile || playTarget() === 'browser';
+
 function sdkDevice() {
-  // デスクトップ: Web Playback SDK（スポイラーフリー）
-  return (!isMobile && webDeviceId) ? { id: webDeviceId, sdk: true } : null;
+  // Web Playback SDK（スポイラーフリー）
+  return (useBrowser() && webDeviceId) ? { id: webDeviceId, sdk: true } : null;
+}
+
+// スマホのブラウザは、画面を触った直後でないと音を出させてくれない。ボタンを押したときに許可を取っておく
+function activatePlayer() {
+  try {
+    const p = spPlayer && spPlayer.activateElement && spPlayer.activateElement();
+    if (p && p.catch) p.catch(() => {});
+  } catch { /* 許可が取れなくても、Spotify アプリでの再生には影響しない */ }
 }
 
 async function fetchDevice() {
@@ -515,13 +538,12 @@ async function findDeviceWithRetry() {
 
 // スマホの Spotify アプリなど、端末によっては play に付けた開始位置（position_ms）が無視され、
 // 曲の頭から鳴ることがある。実際の再生位置を確かめ、頭から鳴っていたら指定位置へシークし直す。
-// 消音中（muted）は音が出るのを待たせているので、確認の間隔を詰める。シークした回数を返す
-async function ensurePosition(devId, posMs, muted) {
+// 頭の音が聞こえる時間を短くするため、確認は細かい間隔で行う。シークした回数を返す
+async function ensurePosition(devId, posMs) {
   let seeks = 0;
   if (posMs < 3000) return seeks;
-  const tries = muted ? 12 : 8;
-  for (let i = 0; i < tries && seeks < 3; i++) {
-    await sleep(muted ? (i === 0 ? 150 : 300) : (i === 0 ? 300 : 500));
+  for (let i = 0; i < 12 && seeks < 3; i++) {
+    await sleep(i === 0 ? 150 : 300);
     try {
       const t = await ensureToken();
       const r = await fetch('https://api.spotify.com/v1/me/player', { headers: { Authorization: 'Bearer ' + t } });
@@ -543,10 +565,13 @@ function startPlay(devId, trackId, posMs) {
 }
 
 let lastPlayStats = null; // 直近の再生開始の様子（画面の所要時間表示に使う）
+let playingLabel = 'Spotify アプリで再生中'; // どこで鳴らしているか
+let playInfoText = '';    // ステータスの後ろに付ける所要時間などの表示。一時停止や再生完了のあとも残す
 
 async function playTrack(trackId) {
   const random = mode() === 'random30s';
   lastPlayStats = null;
+  playInfoText = '';
   if (savedVolume()) await recoverVolume();
   // 曲の長さの問い合わせは、デバイス探しや消音と同時に進める
   const infoP = random
@@ -582,7 +607,7 @@ async function playTrack(trackId) {
       const errBody = await res.json().catch(() => ({}));
       throw new Error(errBody?.error?.message || 'HTTP ' + res.status);
     }
-    if (random) seeks = await ensurePosition(dev.id, posMs, !!pending);
+    if (random) seeks = await ensurePosition(dev.id, posMs);
     ok = true;
   } catch (e) { showErr('再生エラー: ' + e.message); }
   if (pending && !(await restoreVolume(pending))) {
@@ -592,7 +617,8 @@ async function playTrack(trackId) {
   lastPlayStats = { random, seeks, muted: !!pending, warm: !!warm };
   isPaused = false;
   playbackFinished = false;
-  setStatus(isMobile ? 'Spotify アプリで再生中' : 'ブラウザで再生中');
+  playingLabel = dev.sdk ? 'ブラウザで再生中' : 'Spotify アプリで再生中';
+  setStatus(playingLabel);
   if (random) {
     // 30 秒は、位置が合って音が出てから数え始める
     timerRemainingMs = 30000;
@@ -617,12 +643,13 @@ async function resumePlayback() {
 
 async function togglePlayback() {
   if (playbackFinished) return;
+  activatePlayer();
   if (isPaused) {
     await resumePlayback();
     isPaused = false;
     $('play-label').innerHTML = '&#9834; 再生中';
     $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
-    setStatus(isMobile ? 'Spotify アプリで再生中' : 'ブラウザで再生中');
+    setStatus(playingLabel + playInfoText);
     if (mode() === 'random30s' && timerRemainingMs > 0) {
       timerStartedAt = Date.now();
       playTimer = setTimeout(() => onPlaybackFinished(), timerRemainingMs);
@@ -644,7 +671,7 @@ async function togglePlayback() {
     isPaused = true;
     $('play-label').innerHTML = '&#9646;&#9646; 一時停止中';
     $('btn-toggle').innerHTML = '&#9654; 再開';
-    setStatus('一時停止中');
+    setStatus('一時停止中' + playInfoText);
   }
 }
 
@@ -657,7 +684,7 @@ async function onPlaybackFinished() {
   $('timer-display').textContent = '';
   $('btn-toggle').disabled = true;
   $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
-  setStatus('再生完了');
+  setStatus('再生完了' + playInfoText);
 }
 
 async function stopPlay() {
@@ -830,7 +857,8 @@ async function onDetected(tid) {
     const sec = ms => (ms / 1000).toFixed(1) + '秒';
     const st = lastPlayStats;
     const extra = st && st.random ? '・位置補正 ' + st.seeks + '回・' + (st.muted ? '消音あり' : '消音なし') : '';
-    setStatus($('status').textContent + '（読み取り ' + sec(scanMs) + '・再生開始 ' + sec(playMs) + '・' + detectorKind + extra + '）');
+    playInfoText = '（読み取り ' + sec(scanMs) + '・再生開始 ' + sec(playMs) + '・' + detectorKind + extra + '）';
+    setStatus(playingLabel + playInfoText);
   } else {
     setStatus('再生できませんでした。「再生」でもう一度試せます');
     $('panel').classList.add('show');
@@ -843,6 +871,7 @@ async function resetScanner() {
   isPaused = false;
   playbackFinished = false;
   timerRemainingMs = 0;
+  playInfoText = '';
   $('guide').classList.remove('found','hidden');
   $('panel').classList.remove('show');
   $('playing').classList.remove('active');
@@ -859,7 +888,10 @@ async function resetScanner() {
 async function updateUI() {
   $('inp-cid').value = cid();
   const m = mode();
-  document.querySelectorAll('.mode-toggle button').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+  document.querySelectorAll('.mode-toggle button[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+  const tg = playTarget();
+  document.querySelectorAll('.mode-toggle button[data-target]').forEach(b => b.classList.toggle('active', b.dataset.target === tg));
+  $('sec-target').style.display = isMobile ? '' : 'none'; // PC は常にブラウザで鳴らすので、選ばせない
   if (loggedIn()) {
     try {
       const p = await apiGet('https://api.spotify.com/v1/me');
@@ -879,6 +911,7 @@ $('btn-logout').onclick = doLogout;
 $('btn-start').onclick = async () => {
   showScreen('scanner');
   if (sdkReady && !spPlayer) initPlayer();
+  activatePlayer();
   if (!detectedTrackId) {
     const ok = await openCamera();
     if (ok) startScan();
@@ -886,15 +919,23 @@ $('btn-start').onclick = async () => {
 };
 $('btn-gear').onclick = () => { closeCamera(); showScreen('settings'); updateUI(); };
 $('inp-cid').onchange = e => { const v = e.target.value.trim(); if (v) localStorage.setItem('sp_cid', v); };
-document.querySelectorAll('.mode-toggle button').forEach(b => {
+document.querySelectorAll('.mode-toggle button[data-mode]').forEach(b => {
   b.onclick = () => {
     localStorage.setItem('play_mode', b.dataset.mode);
-    document.querySelectorAll('.mode-toggle button').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.mode-toggle button[data-mode]').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+  };
+});
+document.querySelectorAll('.mode-toggle button[data-target]').forEach(b => {
+  b.onclick = () => {
+    localStorage.setItem('play_target', b.dataset.target);
+    document.querySelectorAll('.mode-toggle button[data-target]').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
   };
 });
 $('btn-play').onclick = async () => {
   if (!detectedTrackId) return;
+  activatePlayer();
   const ok = await playTrack(detectedTrackId);
   if (ok) {
     $('playing').classList.add('active');
@@ -902,8 +943,8 @@ $('btn-play').onclick = async () => {
   }
 };
 $('btn-toggle').onclick = togglePlayback;
-$('btn-next').onclick = resetScanner;
-$('btn-next2').onclick = async () => { await stopPlay(); resetScanner(); };
+$('btn-next').onclick = () => { activatePlayer(); resetScanner(); };
+$('btn-next2').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
