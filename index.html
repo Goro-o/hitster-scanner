@@ -165,9 +165,9 @@ body{
       <h2>再生する場所</h2>
       <div class="mode-toggle">
         <button class="active" data-target="app">Spotify アプリ</button>
-        <button data-target="browser">このブラウザ（試験中）</button>
+        <button data-target="browser">このブラウザ</button>
       </div>
-      <p style="margin-top:8px;font-size:0.75rem;color:#888">ランダム30秒で曲の冒頭が一瞬聞こえるときは「このブラウザ」を試してください。画面を消すと音が止まることがあります。</p>
+      <p style="margin-top:8px;font-size:0.75rem;color:#888">「このブラウザ」なら、ランダム30秒でも曲の冒頭が聞こえません。画面を消すと音が止まることがあります。うまく鳴らないときは「Spotify アプリ」に切り替えてください。</p>
     </div>
     <details style="width:100%;max-width:360px">
       <summary style="color:#555;font-size:0.75rem;cursor:pointer">詳細設定</summary>
@@ -385,9 +385,11 @@ async function initPlayer() {
 const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
 // 再生デバイスの情報: { id, sdk（このブラウザ自身で鳴らす）, supportsVolume, volume（0〜100） }
-// スマホは既定で Spotify アプリに鳴らしてもらう。設定で「このブラウザ」を選ぶと、PC と同じくブラウザ自身で鳴らす。
-// ブラウザ自身で鳴らすと音量を確実に操作できるので、ランダム再生で曲の頭が聞こえない
-const playTarget = () => localStorage.getItem('play_target') || 'app';
+// スマホは、設定の「再生する場所」で Spotify アプリに鳴らしてもらうか、PC と同じくブラウザ自身で鳴らすかを選べる。
+// ブラウザ自身で鳴らすと音量を確実に操作できるので、ランダム再生で曲の頭が聞こえない。
+// Android は実機で確かめたのでブラウザを既定にする。iPhone は未確認なので Spotify アプリのまま
+const isAndroid = /Android/i.test(navigator.userAgent);
+const playTarget = () => localStorage.getItem('play_target') || (isAndroid ? 'browser' : 'app');
 const useBrowser = () => !isMobile || playTarget() === 'browser';
 
 function sdkDevice() {
