@@ -374,16 +374,119 @@ async function initPlayer() {
 
 const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-async function getDevice() {
+// 再生デバイスの情報: { id, sdk（このブラウザ自身で鳴らす）, supportsVolume, volume（0〜100） }
+function sdkDevice() {
   // デスクトップ: Web Playback SDK（スポイラーフリー）
-  if (!isMobile && webDeviceId) return webDeviceId;
+  return (!isMobile && webDeviceId) ? { id: webDeviceId, sdk: true } : null;
+}
+
+async function fetchDevice() {
+  const local = sdkDevice();
+  if (local) return local;
   // モバイル or SDK未対応: Spotify Connect（アプリ側で再生）
   try {
     const d = await apiGet('https://api.spotify.com/v1/me/player/devices');
     const devs = d.devices.filter(x => x.id !== webDeviceId);
-    const a = devs.find(x => x.is_active);
-    return a ? a.id : (devs[0]?.id || null);
+    const a = devs.find(x => x.is_active) || devs[0];
+    return a ? { id: a.id, supportsVolume: !!a.supports_volume, volume: a.volume_percent } : null;
   } catch { return null; }
+}
+
+async function getDevice() {
+  const d = await fetchDevice();
+  return d ? d.id : null;
+}
+
+// ---- デバイスの先回り調べ ----
+// QR を読んでからデバイスを探すと、その通信のぶん再生が遅れる。
+// カメラを向けている間に調べておき、読めたらすぐ再生の指示を出せるようにする
+const DEVICE_CACHE_MS = 8000; // これより古い情報は使わない（音量が変わっているかもしれない）
+let deviceCache = null;       // { dev, at }
+let warmPromise = null;
+let warmSeq = 0;
+let warmTimer = null;
+
+function warmDevice() {
+  const seq = ++warmSeq;
+  const p = fetchDevice().then(dev => {
+    if (seq === warmSeq) { deviceCache = dev ? { dev, at: Date.now() } : null; warmPromise = null; }
+    return dev;
+  });
+  warmPromise = p;
+  return p;
+}
+function startWarming() {
+  stopWarming();
+  if (!loggedIn()) return;
+  warmDevice();
+  warmTimer = setInterval(warmDevice, 4000);
+}
+function stopWarming() {
+  if (warmTimer) { clearInterval(warmTimer); warmTimer = null; }
+}
+// 先回りで調べた結果を 1 回だけ受け取る。調べている最中ならその結果を待つ
+async function takeWarmDevice() {
+  const local = sdkDevice();
+  if (local) return local;
+  const cached = deviceCache && Date.now() - deviceCache.at < DEVICE_CACHE_MS ? deviceCache.dev : null;
+  const inflight = warmPromise;
+  warmSeq++; deviceCache = null; warmPromise = null; // 以後に届く結果は捨てる（消音中の音量 0 を覚えてしまわないように）
+  return cached || (inflight ? await inflight : null);
+}
+
+// ---- 再生開始時の消音 ----
+// ランダム再生では、端末が開始位置を無視して曲の頭から鳴らし始めることがある。
+// 位置が合うまで音量を 0 にしておき、合ってから元の音量に戻す。
+// 戻しそこねると無音のままになるので、戻し先を localStorage にも控えておく
+const VOL_KEY = 'hs_vol_restore';
+
+async function setDeviceVolume(dev, percent) {
+  if (dev.sdk) {
+    if (!spPlayer) return false;
+    await spPlayer.setVolume(percent / 100);
+    return true;
+  }
+  const res = await apiPut('https://api.spotify.com/v1/me/player/volume?volume_percent=' + percent + '&device_id=' + dev.id);
+  return res.ok;
+}
+
+function savedVolume() {
+  try { return JSON.parse(localStorage.getItem(VOL_KEY) || 'null'); } catch { return null; }
+}
+
+// 消音できたら { dev, vol }（戻し先）を返す。消音しなかったら null
+async function muteForStart(dev) {
+  let vol;
+  try {
+    if (dev.sdk) vol = Math.round((await spPlayer.getVolume()) * 100);
+    else if (dev.supportsVolume) vol = Number(dev.volume);
+  } catch { return null; }
+  if (!(vol > 0)) return null; // 音量を操作できない端末・もともと無音の端末
+  const pending = { dev: { id: dev.id, sdk: !!dev.sdk }, vol, at: Date.now() };
+  if (!dev.sdk) localStorage.setItem(VOL_KEY, JSON.stringify(pending));
+  try {
+    if (!(await setDeviceVolume(dev, 0))) { localStorage.removeItem(VOL_KEY); return null; } // 断られた
+  } catch { /* 届いたかどうか分からない。あとで元の音量に戻しておく */ }
+  return pending;
+}
+
+async function restoreVolume(pending, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      if (await setDeviceVolume(pending.dev, pending.vol)) { localStorage.removeItem(VOL_KEY); return true; }
+    } catch { /* やり直す */ }
+    if (i < tries - 1) await sleep(400);
+  }
+  return false;
+}
+
+// 前回、音量を戻しそこねていたときの後始末（アプリを開いたときと、次の再生の前）
+async function recoverVolume() {
+  const saved = savedVolume();
+  if (!saved || !saved.dev || !(saved.vol > 0)) { localStorage.removeItem(VOL_KEY); return; }
+  const dev = await fetchDevice();
+  if (dev && dev.id === saved.dev.id && dev.volume > 0) { localStorage.removeItem(VOL_KEY); return; } // もう手で戻してある
+  if (!(await restoreVolume(saved, 1)) && Date.now() - saved.at > 3600000) localStorage.removeItem(VOL_KEY);
 }
 
 // ==================== PLAYBACK ====================
@@ -396,14 +499,14 @@ async function wakeSpotify() {
 }
 
 async function findDeviceWithRetry() {
-  let dev = await getDevice();
+  let dev = await fetchDevice();
   if (dev) return dev;
   if (!isMobile) return null;
   setStatus('Spotify アプリを起動中...');
   wakeSpotify();
   for (let i = 0; i < 4; i++) {
     await new Promise(r => setTimeout(r, 2000));
-    dev = await getDevice();
+    dev = await fetchDevice();
     if (dev) return dev;
     setStatus('デバイスを検索中... (' + (i + 2) + '/5)');
   }
@@ -411,60 +514,95 @@ async function findDeviceWithRetry() {
 }
 
 // スマホの Spotify アプリなど、端末によっては play に付けた開始位置（position_ms）が無視され、
-// 曲の頭から鳴ることがある。実際の再生位置を確かめ、頭から鳴っていたら指定位置へシークし直す
-async function ensurePosition(dev, posMs) {
-  if (posMs < 3000) return;
+// 曲の頭から鳴ることがある。実際の再生位置を確かめ、頭から鳴っていたら指定位置へシークし直す。
+// 消音中（muted）は音が出るのを待たせているので、確認の間隔を詰める。シークした回数を返す
+async function ensurePosition(devId, posMs, muted) {
   let seeks = 0;
-  for (let i = 0; i < 8 && seeks < 3; i++) {
-    await sleep(i === 0 ? 300 : 500);
+  if (posMs < 3000) return seeks;
+  const tries = muted ? 12 : 8;
+  for (let i = 0; i < tries && seeks < 3; i++) {
+    await sleep(muted ? (i === 0 ? 150 : 300) : (i === 0 ? 300 : 500));
     try {
       const t = await ensureToken();
       const r = await fetch('https://api.spotify.com/v1/me/player', { headers: { Authorization: 'Bearer ' + t } });
       if (r.status !== 200) continue;
       const st = await r.json();
       if (!st.is_playing || typeof st.progress_ms !== 'number') continue; // まだ鳴り始めていない
-      if (st.progress_ms >= posMs - 1500) return;                         // 指定位置から鳴っている
-      await apiPut('https://api.spotify.com/v1/me/player/seek?position_ms=' + posMs + '&device_id=' + dev);
+      if (st.progress_ms >= posMs - 1500) return seeks;                   // 指定位置から鳴っている
+      await apiPut('https://api.spotify.com/v1/me/player/seek?position_ms=' + posMs + '&device_id=' + devId);
       seeks++;
     } catch { /* 位置合わせに失敗しても、再生そのものは続ける */ }
   }
+  return seeks;
 }
 
+function startPlay(devId, trackId, posMs) {
+  const body = { uris: ['spotify:track:' + trackId] };
+  if (posMs > 0) body.position_ms = posMs;
+  return apiPut('https://api.spotify.com/v1/me/player/play?device_id=' + devId, body);
+}
+
+let lastPlayStats = null; // 直近の再生開始の様子（画面の所要時間表示に使う）
+
 async function playTrack(trackId) {
-  const dev = await findDeviceWithRetry();
+  const random = mode() === 'random30s';
+  lastPlayStats = null;
+  if (savedVolume()) await recoverVolume();
+  // 曲の長さの問い合わせは、デバイス探しや消音と同時に進める
+  const infoP = random
+    ? apiGet('https://api.spotify.com/v1/tracks/' + trackId).then(info => ({ info }), error => ({ error }))
+    : Promise.resolve({ info: null });
+  const warm = await takeWarmDevice();
+  let dev = warm || await findDeviceWithRetry();
   if (!dev) {
     showErr('Spotify デバイスが見つかりません。Spotify アプリを開いて再度お試しください。');
     return false;
   }
+  let pending = null; // 消音したときの、音量の戻し先
+  let seeks = 0;
+  let ok = false;
   try {
+    const muteP = random ? muteForStart(dev) : Promise.resolve(null);
+    const got = await infoP;
+    pending = await muteP;
+    if (got.error) throw got.error;
     let posMs = 0;
-    if (mode() === 'random30s') {
-      const info = await apiGet('https://api.spotify.com/v1/tracks/' + trackId);
-      const dur = Number(info.duration_ms) || 0;
+    if (random) {
+      const dur = Number(got.info.duration_ms) || 0;
       const maxS = Math.max(0, dur - 30000);
       posMs = Math.floor(Math.random() * maxS);
     }
-    const body = { uris: ['spotify:track:' + trackId] };
-    if (posMs > 0) body.position_ms = posMs;
-    const res = await apiPut('https://api.spotify.com/v1/me/player/play?device_id=' + dev, body);
+    let res = await startPlay(dev.id, trackId, posMs);
+    if (res.status === 404 && warm && !warm.sdk) {
+      // 先回りで調べたデバイスがもう無い（Spotify アプリが休止したなど）。探し直してやり直す
+      const fresh = await findDeviceWithRetry();
+      if (fresh) { dev = fresh; res = await startPlay(dev.id, trackId, posMs); }
+    }
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       throw new Error(errBody?.error?.message || 'HTTP ' + res.status);
     }
-    isPaused = false;
-    playbackFinished = false;
-    setStatus(isMobile ? 'Spotify アプリで再生中' : 'ブラウザで再生中');
-    if (mode() === 'random30s') {
-      await ensurePosition(dev, posMs); // 30 秒は、位置が合ってから数え始める
-      timerRemainingMs = 30000;
-      timerStartedAt = Date.now();
-      playTimer = setTimeout(() => onPlaybackFinished(), 30000);
-      startCountdown(30);
-    } else {
-      startEndPoll();
-    }
-    return true;
-  } catch (e) { showErr('再生エラー: ' + e.message); return false; }
+    if (random) seeks = await ensurePosition(dev.id, posMs, !!pending);
+    ok = true;
+  } catch (e) { showErr('再生エラー: ' + e.message); }
+  if (pending && !(await restoreVolume(pending))) {
+    showErr('音量を元に戻せませんでした。Spotify の音量を上げてください。');
+  }
+  if (!ok) return false;
+  lastPlayStats = { random, seeks, muted: !!pending, warm: !!warm };
+  isPaused = false;
+  playbackFinished = false;
+  setStatus(isMobile ? 'Spotify アプリで再生中' : 'ブラウザで再生中');
+  if (random) {
+    // 30 秒は、位置が合って音が出てから数え始める
+    timerRemainingMs = 30000;
+    timerStartedAt = Date.now();
+    playTimer = setTimeout(() => onPlaybackFinished(), 30000);
+    startCountdown(30);
+  } else {
+    startEndPoll();
+  }
+  return true;
 }
 
 async function pausePlayback() {
@@ -584,6 +722,7 @@ async function openCamera() {
 
 function closeCamera() {
   scanning = false;
+  stopWarming();
   if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
   $('video').srcObject = null;
 }
@@ -647,6 +786,7 @@ async function startScan() {
   }
   if (seq !== scanSeq || !cameraStream) return; // 準備中に画面を離れた・別のループが始まった
   scanning = true;
+  startWarming(); // カメラを向けている間に、再生デバイスを先に調べておく
   scanStartedAt = performance.now();
   setStatus('QRコードにカメラを向けてください');
   const vid = $('video');
@@ -688,7 +828,9 @@ async function onDetected(tid) {
     if (mode() === 'full') $('timer-display').textContent = '';
     // どこで時間がかかっているかを確かめられるよう、所要時間を出しておく
     const sec = ms => (ms / 1000).toFixed(1) + '秒';
-    setStatus($('status').textContent + '（読み取り ' + sec(scanMs) + '・再生開始 ' + sec(playMs) + '・' + detectorKind + '）');
+    const st = lastPlayStats;
+    const extra = st && st.random ? '・位置補正 ' + st.seeks + '回・' + (st.muted ? '消音あり' : '消音なし') : '';
+    setStatus($('status').textContent + '（読み取り ' + sec(scanMs) + '・再生開始 ' + sec(playMs) + '・' + detectorKind + extra + '）');
   } else {
     setStatus('再生できませんでした。「再生」でもう一度試せます');
     $('panel').classList.add('show');
@@ -766,6 +908,7 @@ $('btn-next2').onclick = async () => { await stopPlay(); resetScanner(); };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     scanning = false;
+    stopWarming();
     if (cameraStream) { cameraStream.getTracks().forEach(t => t.stop()); cameraStream = null; }
     $('video').srcObject = null;
   } else if ($('scanner').classList.contains('active') && !detectedTrackId) {
@@ -778,6 +921,7 @@ document.addEventListener('visibilitychange', () => {
   await handleCallback();
   await updateUI();
   if (loggedIn() && sdkReady) initPlayer();
+  if (loggedIn() && savedVolume()) recoverVolume().catch(() => {});
 })();
 </script>
 </body>
