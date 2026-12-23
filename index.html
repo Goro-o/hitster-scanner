@@ -833,10 +833,17 @@ async function startScan() {
   loop();
 }
 
+// Spotify から消えた音源の読み替え表（カードに印刷した ID → 今ある同じ曲の ID）。
+// 印刷したカードの QR は直せないので、曲が消えたらここに 1 行足す。
+const TRACK_REPLACEMENTS = new Map([
+  ['1Eolhana7nKHYBCPMYHTtA', '7LcfRTgAVTs5pQGEQgUEzN'], // Moves Like Jagger / Maroon 5（2026-12-23 に消えているのを確認）
+]);
+
 function extractId(url) {
   if (!url) return null;
   const m = url.match(/open\.spotify\.com\/track\/([a-zA-Z0-9]+)/);
-  return m ? m[1] : null;
+  if (!m) return null;
+  return TRACK_REPLACEMENTS.get(m[1]) || m[1];
 }
 
 async function onDetected(tid) {
