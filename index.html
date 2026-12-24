@@ -144,7 +144,13 @@ body{
 .ans-title{font-size:1.25rem;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
 .ans-artist{font-size:0.95rem;color:#aaa;line-height:1.4;overflow-wrap:anywhere}
 .ans-note{font-size:0.75rem;color:#777;line-height:1.5}
-#answer .btn-toggle{margin-top:14px;margin-bottom:auto;flex-shrink:0}
+.ans-link{
+  display:inline-flex;align-items:center;gap:8px;flex-shrink:0;margin-top:10px;
+  color:#1DB954;border:1px solid #1DB954;border-radius:50px;padding:10px 22px;
+  font-size:0.9rem;font-weight:700;text-decoration:none;
+}
+.ans-link:active{opacity:0.7}
+#answer .btn-toggle{margin-top:6px;margin-bottom:auto;flex-shrink:0}
 
 /* Loading overlay */
 #loading{
@@ -234,7 +240,7 @@ body{
       <div class="now-label" id="play-label">&#9834; 再生中</div>
       <div class="timer" id="timer-display"></div>
       <button class="btn-toggle" id="btn-toggle">&#9646;&#9646; 一時停止</button>
-      <button class="btn-answer" id="btn-answer" style="display:none">答え合わせ</button>
+      <button class="btn-answer" id="btn-answer">答え合わせ</button>
       <button class="btn-next" id="btn-next2">次のカード</button>
     </div>
     <div id="answer">
@@ -243,6 +249,10 @@ body{
       <div class="ans-title" id="ans-title"></div>
       <div class="ans-artist" id="ans-artist"></div>
       <div class="ans-note" id="ans-note"></div>
+      <a class="ans-link" id="ans-link" target="_blank" rel="noopener noreferrer">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
+        Spotify で開く
+      </a>
       <button class="btn-toggle" id="btn-next3">次のカード</button>
     </div>
   </div>
@@ -665,7 +675,6 @@ async function playTrack(trackId) {
   playbackFinished = false;
   playingLabel = dev.sdk ? 'ブラウザで再生中' : 'Spotify アプリで再生中';
   setStatus(playingLabel);
-  setAnswerButton(false);
   prepareAnswer(trackId); // 答え合わせで待たせないよう、再生が始まってから先に取っておく
   if (random) {
     // 30 秒は、位置が合って音が出てから数え始める
@@ -698,7 +707,6 @@ async function togglePlayback() {
     $('play-label').innerHTML = '&#9834; 再生中';
     $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
     setStatus(playingLabel + playInfoText);
-    setAnswerButton(false);
     if (mode() === 'random30s' && timerRemainingMs > 0) {
       timerStartedAt = Date.now();
       playTimer = setTimeout(() => onPlaybackFinished(), timerRemainingMs);
@@ -721,7 +729,6 @@ async function togglePlayback() {
     $('play-label').innerHTML = '&#9646;&#9646; 一時停止中';
     $('btn-toggle').innerHTML = '&#9654; 再開';
     setStatus('一時停止中' + playInfoText);
-    setAnswerButton(true); // 早く答えが出そろったら、一時停止して答え合わせへ進める
   }
 }
 
@@ -735,16 +742,14 @@ async function onPlaybackFinished() {
   $('btn-toggle').disabled = true;
   $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
   setStatus('再生完了' + playInfoText);
-  setAnswerButton(true);
 }
 
 // ==================== 答え合わせ ====================
-// 再生が止まったら（完了・一時停止）「答え合わせ」ボタンを出し、押すと曲名・アーティスト・ジャケット・年を出す。
+// 再生中の画面の「答え合わせ」ボタンを押すと、曲名・アーティスト・ジャケット・年を出す。
+// 再生中でも押せて、曲は止めない（流したまま答えを見られる）。
 // 曲名・アーティスト・年は、カードに印刷したとおりのデータ（cards.json）を使う。
 // Spotify の発売年は再発盤の年になっていることがあり、カードの年と食い違うため。ジャケットだけ Spotify から取る。
 // cards.json に載っていないカード（別のデッキなど）は、Spotify の情報で代用する
-function setAnswerButton(show) { $('btn-answer').style.display = show ? '' : 'none'; }
-
 let cardDbPromise = null;
 function loadCardDb() {
   if (!cardDbPromise) {
@@ -823,6 +828,7 @@ let answerSeq = 0; // 答えの表示の世代。次のカードへ進んだあ�
 function closeAnswer() {
   answerSeq++;
   $('answer').classList.remove('active');
+  $('ans-link').removeAttribute('href');
   renderAnswer({ title: '', artist: '', year: '', cover: '', note: '' });
 }
 
@@ -832,6 +838,8 @@ async function showAnswer() {
   const seq = ++answerSeq;
   const cardId = detectedCardId || tid;
   renderAnswer({ title: '', artist: '', year: '', cover: '', note: '読み込み中...' });
+  // Spotify のその曲のページ。読み替えたカードは、今ある曲（読み替え先）へ飛ぶ
+  $('ans-link').href = 'https://open.spotify.com/track/' + tid;
   $('answer').classList.add('active');
   const card = cardOf(await loadCardDb(), cardId);
   if (seq !== answerSeq) return;
@@ -1038,7 +1046,6 @@ async function resetScanner() {
   detectedTrackId = null;
   detectedCardId = null;
   closeAnswer();
-  setAnswerButton(false);
   clearTimers();
   isPaused = false;
   playbackFinished = false;
