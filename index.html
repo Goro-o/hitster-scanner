@@ -137,11 +137,11 @@ body{
 }
 @keyframes ans-spin{to{rotate:360deg}}
 @keyframes ans-breathe{from{opacity:0.35;scale:0.94}to{opacity:0.65;scale:1.06}}
-/* 答えが出るときは、ジャケット→年→曲名→アーティストの順にふわっと現れる */
+/* 答えが出るときは、ジャケット→曲名→アーティスト→年の順にふわっと現れる */
 #answer.active .ans-stage{animation:ans-pop 0.5s cubic-bezier(0.2,0.8,0.3,1) both}
-#answer.active .ans-year{animation:ans-rise 0.5s ease-out 0.08s both}
-#answer.active .ans-title{animation:ans-rise 0.5s ease-out 0.16s both}
-#answer.active .ans-artist{animation:ans-rise 0.5s ease-out 0.22s both}
+#answer.active .ans-title{animation:ans-rise 0.5s ease-out 0.08s both}
+#answer.active .ans-artist{animation:ans-rise 0.5s ease-out 0.16s both}
+#answer.active .ans-year{animation:ans-rise 0.5s ease-out 0.22s both}
 @keyframes ans-pop{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
 @keyframes ans-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){
@@ -155,13 +155,14 @@ body{
   box-shadow:0 6px 24px rgba(0,0,0,0.5);
 }
 .ans-jacket img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+/* 並びは 曲名 → アーティスト → 年。年をジャケットのすぐ下に置くと、曲名と見間違える */
+.ans-title{font-size:1.25rem;font-weight:700;line-height:1.4;overflow-wrap:anywhere;margin-top:8px}
+.ans-artist{font-size:0.95rem;color:#aaa;line-height:1.4;overflow-wrap:anywhere;margin-top:-4px}
 .ans-year{
-  font-size:3.2rem;font-weight:700;line-height:1.1;margin-top:8px;
+  font-size:3.2rem;font-weight:700;line-height:1.1;
   background:linear-gradient(90deg,#ff6ec7,#7873f5,#4fc3f7);
   -webkit-background-clip:text;-webkit-text-fill-color:transparent;
 }
-.ans-title{font-size:1.25rem;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
-.ans-artist{font-size:0.95rem;color:#aaa;line-height:1.4;overflow-wrap:anywhere}
 .ans-note{font-size:0.75rem;color:#777;line-height:1.5}
 /* 停止ボタンと、Spotify のマーク（その曲のページへ飛ぶ）を横に並べる */
 .ans-actions{display:flex;align-items:center;justify-content:center;gap:16px;flex-shrink:0;margin-top:10px}
@@ -271,9 +272,9 @@ body{
     </div>
     <div id="answer">
       <div class="ans-stage"><div class="ans-jacket">&#9834;<img id="ans-cover" alt="" style="display:none"></div></div>
-      <div class="ans-year" id="ans-year"></div>
       <div class="ans-title" id="ans-title"></div>
       <div class="ans-artist" id="ans-artist"></div>
+      <div class="ans-year" id="ans-year"></div>
       <div class="ans-note" id="ans-note"></div>
       <div class="ans-actions">
       <button class="btn-ans-toggle" id="btn-ans-toggle">&#9646;&#9646; 停止</button>
@@ -313,6 +314,7 @@ let endPoll = null;
 let isPaused = false;
 let playbackFinished = false;
 let untilEnd = false; // 曲の終わりまで流すか（冒頭から再生モードのとき。ランダム 30 秒でも、答えを見にいったあとはこちら）
+let canResume = false; // 30 秒で止めたあと、止まったところから続きを流せるか（曲の終わりまで流れたあとは流せない）
 let timerRemainingMs = 0;
 let timerStartedAt = 0;
 let expectingPause = false;
@@ -703,6 +705,7 @@ async function playTrack(trackId) {
   isPaused = false;
   playbackFinished = false;
   untilEnd = !random;
+  canResume = false;
   endPollTrack = null;
   playingLabel = dev.sdk ? 'ブラウザで再生中' : 'Spotify アプリで再生中';
   setStatus(playingLabel);
@@ -724,9 +727,11 @@ async function pausePlayback() {
   if (dev) { try { await apiPut('https://api.spotify.com/v1/me/player/pause?device_id=' + dev); } catch {} }
 }
 
+// 止めたところから流す。流せたかどうかを返す
 async function resumePlayback() {
   const dev = await getDevice();
-  if (dev) { try { await apiPut('https://api.spotify.com/v1/me/player/play?device_id=' + dev); } catch {} }
+  if (!dev) return false;
+  try { return (await apiPut('https://api.spotify.com/v1/me/player/play?device_id=' + dev)).ok; } catch { return false; }
 }
 
 async function togglePlayback() {
@@ -764,6 +769,7 @@ async function togglePlayback() {
 
 async function onPlaybackFinished() {
   clearTimers();
+  canResume = !untilEnd; // 30 秒で止めたのなら、曲の続きが残っている
   playbackFinished = true;
   isPaused = false;
   await pausePlayback();
@@ -779,6 +785,7 @@ async function onPlaybackFinished() {
 // 再生中の画面の「答え合わせ」ボタンを押すと、曲名・アーティスト・ジャケット・年を出す。
 // 再生中でも押せて、曲は止めない。答えが分かったあとは 30 秒で切る意味がないので、
 // 答えを開いた時点で 30 秒タイマーを解除し、曲の終わりまで流す（答えの画面の停止ボタンで止められる）。
+// 30 秒で止まったあとに答えを開いたときは、勝手には鳴らさず、「続きを再生」ボタンで止まったところから流せる。
 // 曲名・アーティスト・年は、カードに印刷したとおりのデータ（cards.json）を使う。
 // Spotify の発売年は再発盤の年になっていることがあり、カードの年と食い違うため。ジャケットだけ Spotify から取る。
 // cards.json に載っていないカード（別のデッキなど）は、Spotify の情報で代用する
@@ -866,11 +873,38 @@ function playUntilEnd() {
   if (!isPaused) startEndPoll(); // 一時停止中なら、再開したときに見張り始める
 }
 
-// 答えの画面の停止ボタン。再生が終わっていれば出さない
+// 答えの画面の停止ボタン。30 秒で止まったあとは「続きを再生」になり、曲の終わりまで流れたあとは出さない
 function renderAnsToggle() {
   const b = $('btn-ans-toggle');
-  b.style.display = playbackFinished ? 'none' : '';
-  b.innerHTML = isPaused ? '&#9654; 再開' : '&#9646;&#9646; 停止';
+  b.style.display = playbackFinished && !canResume ? 'none' : '';
+  b.innerHTML = playbackFinished ? '&#9654; 続きを再生' : isPaused ? '&#9654; 再開' : '&#9646;&#9646; 停止';
+}
+
+// 答えの画面の停止ボタンを押したとき。30 秒で止まったあとなら、止まったところから曲の終わりまで流す
+async function ansToggle() {
+  if (!(playbackFinished && canResume)) return togglePlayback();
+  const tid = detectedTrackId;
+  activatePlayer();
+  canResume = false; // 続けて押されても、二重に動かさない
+  expectingPause = true; // 流れ始めるまでの「止まっている」という知らせを、曲の終わりと取り違えない
+  setTimeout(() => expectingPause = false, 2000);
+  const ok = await resumePlayback();
+  if (detectedTrackId !== tid) { if (ok) await pausePlayback(); return; } // 待っている間に次のカードへ進んだ
+  if (!ok) {
+    canResume = true;
+    showErr('続きを再生できませんでした。Spotify を開いてから、もう一度押してください。');
+    renderAnsToggle();
+    return;
+  }
+  playbackFinished = false;
+  untilEnd = true;
+  isPaused = false;
+  $('play-label').innerHTML = '&#9834; 再生中';
+  $('btn-toggle').disabled = false;
+  $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
+  setStatus(playingLabel + playInfoText);
+  startEndPoll();
+  renderAnsToggle();
 }
 
 let answerSeq = 0; // 答えの表示の世代。次のカードへ進んだあとに届いた情報を捨てるのに使う
@@ -1109,6 +1143,7 @@ async function resetScanner() {
   isPaused = false;
   playbackFinished = false;
   untilEnd = false;
+  canResume = false;
   timerRemainingMs = 0;
   playInfoText = '';
   $('guide').classList.remove('found','hidden');
@@ -1185,7 +1220,7 @@ $('btn-toggle').onclick = togglePlayback;
 $('btn-next').onclick = () => { activatePlayer(); resetScanner(); };
 $('btn-next2').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 $('btn-answer').onclick = showAnswer;
-$('btn-ans-toggle').onclick = togglePlayback;
+$('btn-ans-toggle').onclick = ansToggle;
 $('btn-next3').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 
 document.addEventListener('visibilitychange', () => {
