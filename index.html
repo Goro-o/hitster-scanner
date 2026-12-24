@@ -112,6 +112,40 @@ body{
 .btn-toggle:active{border-color:#fff}
 .btn-toggle:disabled{opacity:0.3;border-color:#555;cursor:default}
 
+/* 答え合わせ */
+.btn-answer{
+  background:linear-gradient(135deg,#ff6ec7,#7873f5);color:#fff;
+  border:none;border-radius:50px;padding:16px 44px;
+  font-size:1.1rem;font-weight:700;cursor:pointer;
+}
+.btn-answer:active{opacity:0.8}
+#answer{
+  position:absolute;top:0;left:0;right:0;bottom:0;
+  background:#0a0a0a;
+  display:none;flex-direction:column;align-items:center;
+  gap:10px;padding:16px 24px;text-align:center;z-index:35;overflow-y:auto;
+}
+#answer.active{display:flex}
+/* 上下の中央寄せは、最初と最後の要素の余白で行う（画面が低くてはみ出すときも、上が切れずにスクロールできる） */
+.ans-jacket{
+  margin-top:auto;
+  width:min(56vw,240px);height:min(56vw,240px);flex-shrink:0;
+  border-radius:12px;overflow:hidden;background:#151515;
+  display:flex;align-items:center;justify-content:center;
+  color:#333;font-size:3rem;position:relative;
+  box-shadow:0 8px 32px rgba(120,115,245,0.35);
+}
+.ans-jacket img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+.ans-year{
+  font-size:3.2rem;font-weight:700;line-height:1.1;margin-top:8px;
+  background:linear-gradient(90deg,#ff6ec7,#7873f5,#4fc3f7);
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+}
+.ans-title{font-size:1.25rem;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
+.ans-artist{font-size:0.95rem;color:#aaa;line-height:1.4;overflow-wrap:anywhere}
+.ans-note{font-size:0.75rem;color:#777;line-height:1.5}
+#answer .btn-toggle{margin-top:14px;margin-bottom:auto;flex-shrink:0}
+
 /* Loading overlay */
 #loading{
   position:absolute;top:0;left:0;right:0;bottom:0;
@@ -200,7 +234,16 @@ body{
       <div class="now-label" id="play-label">&#9834; 再生中</div>
       <div class="timer" id="timer-display"></div>
       <button class="btn-toggle" id="btn-toggle">&#9646;&#9646; 一時停止</button>
+      <button class="btn-answer" id="btn-answer" style="display:none">答え合わせ</button>
       <button class="btn-next" id="btn-next2">次のカード</button>
+    </div>
+    <div id="answer">
+      <div class="ans-jacket">&#9834;<img id="ans-cover" alt="" style="display:none"></div>
+      <div class="ans-year" id="ans-year"></div>
+      <div class="ans-title" id="ans-title"></div>
+      <div class="ans-artist" id="ans-artist"></div>
+      <div class="ans-note" id="ans-note"></div>
+      <button class="btn-toggle" id="btn-next3">次のカード</button>
     </div>
   </div>
   <div id="status">準備中...</div>
@@ -224,7 +267,8 @@ let webDeviceId = null;
 let sdkReady = false;
 let cameraStream = null;
 let scanning = false;
-let detectedTrackId = null;
+let detectedTrackId = null; // 再生する曲の ID（消えた音源は読み替え後）
+let detectedCardId = null;  // カードに印刷してある ID（答え合わせでカードのデータを引くのに使う）
 let playTimer = null;
 let cdInterval = null;
 let endPoll = null;
@@ -577,7 +621,7 @@ async function playTrack(trackId) {
   if (savedVolume()) await recoverVolume();
   // 曲の長さの問い合わせは、デバイス探しや消音と同時に進める
   const infoP = random
-    ? apiGet('https://api.spotify.com/v1/tracks/' + trackId).then(info => ({ info }), error => ({ error }))
+    ? trackInfo(trackId).then(info => ({ info }), error => ({ error }))
     : Promise.resolve({ info: null });
   const warm = await takeWarmDevice();
   let dev = warm || await findDeviceWithRetry();
@@ -621,6 +665,8 @@ async function playTrack(trackId) {
   playbackFinished = false;
   playingLabel = dev.sdk ? 'ブラウザで再生中' : 'Spotify アプリで再生中';
   setStatus(playingLabel);
+  setAnswerButton(false);
+  prepareAnswer(trackId); // 答え合わせで待たせないよう、再生が始まってから先に取っておく
   if (random) {
     // 30 秒は、位置が合って音が出てから数え始める
     timerRemainingMs = 30000;
@@ -652,6 +698,7 @@ async function togglePlayback() {
     $('play-label').innerHTML = '&#9834; 再生中';
     $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
     setStatus(playingLabel + playInfoText);
+    setAnswerButton(false);
     if (mode() === 'random30s' && timerRemainingMs > 0) {
       timerStartedAt = Date.now();
       playTimer = setTimeout(() => onPlaybackFinished(), timerRemainingMs);
@@ -674,6 +721,7 @@ async function togglePlayback() {
     $('play-label').innerHTML = '&#9646;&#9646; 一時停止中';
     $('btn-toggle').innerHTML = '&#9654; 再開';
     setStatus('一時停止中' + playInfoText);
+    setAnswerButton(true); // 早く答えが出そろったら、一時停止して答え合わせへ進める
   }
 }
 
@@ -687,6 +735,110 @@ async function onPlaybackFinished() {
   $('btn-toggle').disabled = true;
   $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
   setStatus('再生完了' + playInfoText);
+  setAnswerButton(true);
+}
+
+// ==================== 答え合わせ ====================
+// 再生が止まったら（完了・一時停止）「答え合わせ」ボタンを出し、押すと曲名・アーティスト・ジャケット・年を出す。
+// 曲名・アーティスト・年は、カードに印刷したとおりのデータ（cards.json）を使う。
+// Spotify の発売年は再発盤の年になっていることがあり、カードの年と食い違うため。ジャケットだけ Spotify から取る。
+// cards.json に載っていないカード（別のデッキなど）は、Spotify の情報で代用する
+function setAnswerButton(show) { $('btn-answer').style.display = show ? '' : 'none'; }
+
+let cardDbPromise = null;
+function loadCardDb() {
+  if (!cardDbPromise) {
+    cardDbPromise = fetch(new URL('cards.json', document.baseURI).href)
+      .then(r => {
+        if (r.ok) return r.json();
+        if (r.status === 404) return {}; // データを置いていない。Spotify の情報だけで動く
+        throw new Error('HTTP ' + r.status);
+      })
+      .then(d => (d && d.songs) || {})
+      .catch(() => { cardDbPromise = null; return {}; }); // 読みそこねたら、次の機会に読み直す
+  }
+  return cardDbPromise;
+}
+function cardOf(db, cardId) {
+  return db && Object.prototype.hasOwnProperty.call(db, cardId) && Array.isArray(db[cardId]) ? db[cardId] : null;
+}
+
+// Spotify の曲情報。ランダム再生で曲の長さを調べるときと答え合わせとで、同じ問い合わせを使い回す
+let trackInfoCache = null; // { id, promise }
+function trackInfo(trackId) {
+  if (!trackInfoCache || trackInfoCache.id !== trackId) {
+    const entry = { id: trackId, promise: apiGet('https://api.spotify.com/v1/tracks/' + trackId) };
+    entry.promise.catch(() => { if (trackInfoCache === entry) trackInfoCache = null; });
+    trackInfoCache = entry;
+  }
+  return trackInfoCache.promise;
+}
+
+// 画面に出す大きさ（240px）に足りる、いちばん小さい画像を選ぶ
+function pickCover(info) {
+  const images = ((info && info.album && info.album.images) || []).filter(i => i && i.url);
+  const enough = images.filter(i => i.width >= 300).sort((a, b) => a.width - b.width);
+  return (enough[0] || images[0] || {}).url || '';
+}
+
+// card: [曲名, アーティスト, 年]（無ければ null）, info: Spotify の曲情報（無ければ null）
+function buildAnswer(card, info) {
+  const cover = pickCover(info);
+  if (card) return { title: card[0], artist: card[1], year: String(card[2]), cover, note: '' };
+  if (!info) return { title: '', artist: '', year: '', cover: '', note: '曲の情報を取得できませんでした' };
+  const y = /^\d{4}/.exec((info.album && info.album.release_date) || '');
+  return {
+    title: info.name || '', artist: (info.artists || []).map(a => a.name).join(', '), year: y ? y[0] : '', cover,
+    note: 'カードのデータに無い曲です。年は Spotify での発売年で、実際の発表年と違うことがあります',
+  };
+}
+
+function setCover(url) {
+  const img = $('ans-cover');
+  img.style.display = 'none'; // 読み込めるまでは出さない（前のカードのジャケットが見えないように）
+  img.onload = null;
+  if (!url) { img.removeAttribute('src'); return; }
+  img.onload = () => { img.style.display = 'block'; };
+  img.src = url;
+  if (img.complete && img.naturalWidth > 0) img.style.display = 'block';
+}
+
+function renderAnswer(a) {
+  $('ans-year').textContent = a.year;
+  $('ans-title').textContent = a.title;
+  $('ans-artist').textContent = a.artist;
+  $('ans-note').textContent = a.note;
+  setCover(a.cover);
+}
+
+function prepareAnswer(trackId) {
+  loadCardDb();
+  trackInfo(trackId).then(info => {
+    const cover = pickCover(info);
+    if (cover && typeof Image !== 'undefined') new Image().src = cover; // ジャケットも先に読み込んでおく
+  }).catch(() => {});
+}
+
+let answerSeq = 0; // 答えの表示の世代。次のカードへ進んだあとに届いた情報を捨てるのに使う
+function closeAnswer() {
+  answerSeq++;
+  $('answer').classList.remove('active');
+  renderAnswer({ title: '', artist: '', year: '', cover: '', note: '' });
+}
+
+async function showAnswer() {
+  const tid = detectedTrackId;
+  if (!tid) return;
+  const seq = ++answerSeq;
+  const cardId = detectedCardId || tid;
+  renderAnswer({ title: '', artist: '', year: '', cover: '', note: '読み込み中...' });
+  $('answer').classList.add('active');
+  const card = cardOf(await loadCardDb(), cardId);
+  if (seq !== answerSeq) return;
+  if (card) renderAnswer(buildAnswer(card, null)); // カードの情報は先に出す。ジャケットは届きしだい
+  const info = await trackInfo(tid).catch(() => null);
+  if (seq !== answerSeq) return;
+  renderAnswer(buildAnswer(card, info));
 }
 
 async function stopPlay() {
@@ -825,7 +977,7 @@ async function startScan() {
       const codes = await det.detect(vid);
       for (const c of codes) {
         const tid = extractId(c.rawValue);
-        if (tid) { onDetected(tid); return; }
+        if (tid) { onDetected(tid, extractCardId(c.rawValue)); return; }
       }
     } catch {}
     requestAnimationFrame(loop);
@@ -839,18 +991,26 @@ const TRACK_REPLACEMENTS = new Map([
   ['1Eolhana7nKHYBCPMYHTtA', '7LcfRTgAVTs5pQGEQgUEzN'], // Moves Like Jagger / Maroon 5（2026-12-23 に消えているのを確認）
 ]);
 
-function extractId(url) {
+// QR に印刷してある曲 ID（読み替え前）
+function extractCardId(url) {
   if (!url) return null;
   const m = url.match(/open\.spotify\.com\/track\/([a-zA-Z0-9]+)/);
-  if (!m) return null;
-  return TRACK_REPLACEMENTS.get(m[1]) || m[1];
+  return m ? m[1] : null;
 }
 
-async function onDetected(tid) {
+// 再生に使う曲 ID（消えた音源は読み替え後）
+function extractId(url) {
+  const id = extractCardId(url);
+  if (!id) return null;
+  return TRACK_REPLACEMENTS.get(id) || id;
+}
+
+async function onDetected(tid, cardId) {
   const scanMs = performance.now() - scanStartedAt;
   scanning = false;
   closeCamera();
   detectedTrackId = tid;
+  detectedCardId = cardId || tid;
   if (navigator.vibrate) navigator.vibrate(100);
   $('guide').classList.add('found','hidden');
   $('loading').classList.add('active');
@@ -876,6 +1036,9 @@ async function onDetected(tid) {
 
 async function resetScanner() {
   detectedTrackId = null;
+  detectedCardId = null;
+  closeAnswer();
+  setAnswerButton(false);
   clearTimers();
   isPaused = false;
   playbackFinished = false;
@@ -954,6 +1117,8 @@ $('btn-play').onclick = async () => {
 $('btn-toggle').onclick = togglePlayback;
 $('btn-next').onclick = () => { activatePlayer(); resetScanner(); };
 $('btn-next2').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
+$('btn-answer').onclick = showAnswer;
+$('btn-next3').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -968,6 +1133,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ==================== INIT ====================
 (async () => {
+  loadCardDb(); // 答え合わせ用のカードのデータは、起動時に読んでおく
   await handleCallback();
   await updateUI();
   if (loggedIn() && sdkReady) initPlayer();
