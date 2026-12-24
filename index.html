@@ -127,13 +127,32 @@ body{
 }
 #answer.active{display:flex}
 /* 上下の中央寄せは、最初と最後の要素の余白で行う（画面が低くてはみ出すときも、上が切れずにスクロールできる） */
+.ans-stage{position:relative;margin-top:auto;flex-shrink:0}
+/* ジャケットの後ろで、ヘッダーと同じ 3 色の光がゆっくり回りながら明滅する */
+.ans-stage::before{
+  content:'';position:absolute;inset:-14%;border-radius:50%;z-index:0;
+  background:conic-gradient(from 0deg,#ff6ec7,#7873f5,#4fc3f7,#7873f5,#ff6ec7);
+  filter:blur(26px);opacity:0.5;
+  animation:ans-spin 14s linear infinite,ans-breathe 4.5s ease-in-out infinite alternate;
+}
+@keyframes ans-spin{to{rotate:360deg}}
+@keyframes ans-breathe{from{opacity:0.35;scale:0.94}to{opacity:0.65;scale:1.06}}
+/* 答えが出るときは、ジャケット→年→曲名→アーティストの順にふわっと現れる */
+#answer.active .ans-stage{animation:ans-pop 0.5s cubic-bezier(0.2,0.8,0.3,1) both}
+#answer.active .ans-year{animation:ans-rise 0.5s ease-out 0.08s both}
+#answer.active .ans-title{animation:ans-rise 0.5s ease-out 0.16s both}
+#answer.active .ans-artist{animation:ans-rise 0.5s ease-out 0.22s both}
+@keyframes ans-pop{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
+@keyframes ans-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){
+  .ans-stage::before,#answer.active .ans-stage,#answer.active .ans-year,#answer.active .ans-title,#answer.active .ans-artist{animation:none}
+}
 .ans-jacket{
-  margin-top:auto;
-  width:min(56vw,240px);height:min(56vw,240px);flex-shrink:0;
+  width:min(56vw,240px);height:min(56vw,240px);
   border-radius:12px;overflow:hidden;background:#151515;
   display:flex;align-items:center;justify-content:center;
-  color:#333;font-size:3rem;position:relative;
-  box-shadow:0 8px 32px rgba(120,115,245,0.35);
+  color:#333;font-size:3rem;position:relative;z-index:1;
+  box-shadow:0 6px 24px rgba(0,0,0,0.5);
 }
 .ans-jacket img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
 .ans-year{
@@ -144,12 +163,19 @@ body{
 .ans-title{font-size:1.25rem;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
 .ans-artist{font-size:0.95rem;color:#aaa;line-height:1.4;overflow-wrap:anywhere}
 .ans-note{font-size:0.75rem;color:#777;line-height:1.5}
+/* 停止ボタンと、Spotify のマーク（その曲のページへ飛ぶ）を横に並べる */
+.ans-actions{display:flex;align-items:center;justify-content:center;gap:16px;flex-shrink:0;margin-top:10px}
+.btn-ans-toggle{
+  background:transparent;color:#ccc;border:1px solid #444;border-radius:50px;
+  padding:10px 22px;font-size:0.9rem;cursor:pointer;
+}
+.btn-ans-toggle:active{color:#fff;border-color:#888}
 .ans-link{
-  display:inline-flex;align-items:center;gap:8px;flex-shrink:0;margin-top:10px;
-  color:#1DB954;border:1px solid #1DB954;border-radius:50px;padding:10px 22px;
-  font-size:0.9rem;font-weight:700;text-decoration:none;
+  display:flex;align-items:center;justify-content:center;
+  width:44px;height:44px;border-radius:50%;color:#1DB954;
 }
 .ans-link:active{opacity:0.7}
+#answer{overflow-x:hidden}
 #answer .btn-toggle{margin-top:6px;margin-bottom:auto;flex-shrink:0}
 
 /* Loading overlay */
@@ -244,15 +270,17 @@ body{
       <button class="btn-next" id="btn-next2">次のカード</button>
     </div>
     <div id="answer">
-      <div class="ans-jacket">&#9834;<img id="ans-cover" alt="" style="display:none"></div>
+      <div class="ans-stage"><div class="ans-jacket">&#9834;<img id="ans-cover" alt="" style="display:none"></div></div>
       <div class="ans-year" id="ans-year"></div>
       <div class="ans-title" id="ans-title"></div>
       <div class="ans-artist" id="ans-artist"></div>
       <div class="ans-note" id="ans-note"></div>
-      <a class="ans-link" id="ans-link" target="_blank" rel="noopener noreferrer">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
-        Spotify で開く
+      <div class="ans-actions">
+      <button class="btn-ans-toggle" id="btn-ans-toggle">&#9646;&#9646; 停止</button>
+      <a class="ans-link" id="ans-link" target="_blank" rel="noopener noreferrer" aria-label="Spotify で開く" title="Spotify で開く">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z"/></svg>
       </a>
+      </div>
       <button class="btn-toggle" id="btn-next3">次のカード</button>
     </div>
   </div>
@@ -284,6 +312,7 @@ let cdInterval = null;
 let endPoll = null;
 let isPaused = false;
 let playbackFinished = false;
+let untilEnd = false; // 曲の終わりまで流すか（冒頭から再生モードのとき。ランダム 30 秒でも、答えを見にいったあとはこちら）
 let timerRemainingMs = 0;
 let timerStartedAt = 0;
 let expectingPause = false;
@@ -427,7 +456,7 @@ async function initPlayer() {
     spPlayer.addListener('autoplay_failed', () => showErr('ブラウザに音を止められました。「一時停止」→「再開」を押すと鳴ります。'));
     spPlayer.addListener('player_state_changed', state => {
       if (!state || playbackFinished || isPaused || expectingPause) return;
-      if (mode() === 'full' && state.paused && $('playing').classList.contains('active')) {
+      if (untilEnd && state.paused && $('playing').classList.contains('active')) {
         onPlaybackFinished();
       }
     });
@@ -673,6 +702,8 @@ async function playTrack(trackId) {
   lastPlayStats = { random, seeks, muted: !!pending, warm: !!warm };
   isPaused = false;
   playbackFinished = false;
+  untilEnd = !random;
+  endPollTrack = null;
   playingLabel = dev.sdk ? 'ブラウザで再生中' : 'Spotify アプリで再生中';
   setStatus(playingLabel);
   prepareAnswer(trackId); // 答え合わせで待たせないよう、再生が始まってから先に取っておく
@@ -707,20 +738,18 @@ async function togglePlayback() {
     $('play-label').innerHTML = '&#9834; 再生中';
     $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
     setStatus(playingLabel + playInfoText);
-    if (mode() === 'random30s' && timerRemainingMs > 0) {
+    if (untilEnd) {
+      startEndPoll();
+    } else if (timerRemainingMs > 0) {
       timerStartedAt = Date.now();
       playTimer = setTimeout(() => onPlaybackFinished(), timerRemainingMs);
       startCountdown(Math.ceil(timerRemainingMs / 1000));
-    } else if (mode() === 'full') {
-      startEndPoll();
     }
   } else {
-    if (mode() === 'random30s') {
-      clearTimers();
+    clearTimers();
+    if (!untilEnd) {
       const elapsed = Date.now() - timerStartedAt;
       timerRemainingMs = Math.max(0, timerRemainingMs - elapsed);
-    } else {
-      clearTimers();
     }
     expectingPause = true;
     setTimeout(() => expectingPause = false, 2000);
@@ -730,6 +759,7 @@ async function togglePlayback() {
     $('btn-toggle').innerHTML = '&#9654; 再開';
     setStatus('一時停止中' + playInfoText);
   }
+  renderAnsToggle();
 }
 
 async function onPlaybackFinished() {
@@ -742,11 +772,13 @@ async function onPlaybackFinished() {
   $('btn-toggle').disabled = true;
   $('btn-toggle').innerHTML = '&#9646;&#9646; 一時停止';
   setStatus('再生完了' + playInfoText);
+  renderAnsToggle();
 }
 
 // ==================== 答え合わせ ====================
 // 再生中の画面の「答え合わせ」ボタンを押すと、曲名・アーティスト・ジャケット・年を出す。
-// 再生中でも押せて、曲は止めない（流したまま答えを見られる）。
+// 再生中でも押せて、曲は止めない。答えが分かったあとは 30 秒で切る意味がないので、
+// 答えを開いた時点で 30 秒タイマーを解除し、曲の終わりまで流す（答えの画面の停止ボタンで止められる）。
 // 曲名・アーティスト・年は、カードに印刷したとおりのデータ（cards.json）を使う。
 // Spotify の発売年は再発盤の年になっていることがあり、カードの年と食い違うため。ジャケットだけ Spotify から取る。
 // cards.json に載っていないカード（別のデッキなど）は、Spotify の情報で代用する
@@ -824,6 +856,23 @@ function prepareAnswer(trackId) {
   }).catch(() => {});
 }
 
+// ランダム 30 秒の再生を、曲の終わりまで流す再生に切り替える（もう終わっていれば何もしない）
+function playUntilEnd() {
+  if (untilEnd || playbackFinished) return;
+  untilEnd = true;
+  timerRemainingMs = 0;
+  clearTimers();
+  $('timer-display').textContent = '';
+  if (!isPaused) startEndPoll(); // 一時停止中なら、再開したときに見張り始める
+}
+
+// 答えの画面の停止ボタン。再生が終わっていれば出さない
+function renderAnsToggle() {
+  const b = $('btn-ans-toggle');
+  b.style.display = playbackFinished ? 'none' : '';
+  b.innerHTML = isPaused ? '&#9654; 再開' : '&#9646;&#9646; 停止';
+}
+
 let answerSeq = 0; // 答えの表示の世代。次のカードへ進んだあとに届いた情報を捨てるのに使う
 function closeAnswer() {
   answerSeq++;
@@ -837,6 +886,8 @@ async function showAnswer() {
   if (!tid) return;
   const seq = ++answerSeq;
   const cardId = detectedCardId || tid;
+  playUntilEnd();
+  renderAnsToggle();
   renderAnswer({ title: '', artist: '', year: '', cover: '', note: '読み込み中...' });
   // Spotify のその曲のページ。読み替えたカードは、今ある曲（読み替え先）へ飛ぶ
   $('ans-link').href = 'https://open.spotify.com/track/' + tid;
@@ -872,6 +923,10 @@ function startCountdown(sec) {
   }, 1000);
 }
 
+// 見張り始めたときに鳴っていた曲。曲が終わったあと Spotify の自動再生で別の曲が鳴り出したら、
+// 再生中のままに見えるので、曲が変わったことで終わりと判断する
+let endPollTrack = null;
+
 function startEndPoll() {
   if (endPoll) clearInterval(endPoll);
   endPoll = setInterval(async () => {
@@ -882,6 +937,10 @@ function startEndPoll() {
       if (r.status === 204) { onPlaybackFinished(); return; }
       if (!r.ok) return;
       const data = await r.json();
+      if (isPaused || playbackFinished) return; // 問い合わせている間に止められた
+      const nowId = data.item && data.item.id;
+      if (nowId && !endPollTrack) endPollTrack = nowId;
+      if (nowId && nowId !== endPollTrack) { onPlaybackFinished(); return; }
       if (!data.is_playing && !expectingPause) onPlaybackFinished();
     } catch {}
   }, 3000);
@@ -1049,6 +1108,7 @@ async function resetScanner() {
   clearTimers();
   isPaused = false;
   playbackFinished = false;
+  untilEnd = false;
   timerRemainingMs = 0;
   playInfoText = '';
   $('guide').classList.remove('found','hidden');
@@ -1125,6 +1185,7 @@ $('btn-toggle').onclick = togglePlayback;
 $('btn-next').onclick = () => { activatePlayer(); resetScanner(); };
 $('btn-next2').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 $('btn-answer').onclick = showAnswer;
+$('btn-ans-toggle').onclick = togglePlayback;
 $('btn-next3').onclick = async () => { activatePlayer(); await stopPlay(); resetScanner(); };
 
 document.addEventListener('visibilitychange', () => {
