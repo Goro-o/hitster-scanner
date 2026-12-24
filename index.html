@@ -27,9 +27,23 @@ body{
   -webkit-background-clip:text;-webkit-text-fill-color:transparent;
 }
 .hdr-btn{background:none;border:none;color:#888;font-size:1.2rem;cursor:pointer;padding:4px 8px}
+/* スキャナーのバージョン。HITSTER のすぐ横に小さく出す */
+.hdr-title{display:flex;align-items:baseline;gap:8px}
+.app-ver{font-size:0.7rem;color:#777;letter-spacing:0.5px}
 
 /* Settings */
-.s-body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:14px;overflow-y:auto}
+/* 上下の中央寄せは、最初と最後の要素の余白で行う（画面が低くてはみ出すときも、上が切れずにスクロールできる） */
+.s-body{flex:1;display:flex;flex-direction:column;align-items:center;padding:20px;gap:14px;overflow-y:auto}
+.s-body > :first-child{margin-top:auto}
+.s-body > :last-child{margin-bottom:auto}
+/* カードセットの情報ページへの入口 */
+.deck-link{
+  display:flex;align-items:center;justify-content:space-between;flex-shrink:0;
+  width:100%;max-width:360px;padding:14px 20px;
+  background:#111;border-radius:16px;color:#ccc;font-size:0.9rem;text-decoration:none;
+}
+.deck-link::after{content:'\203A';color:#666;font-size:1.2rem;line-height:1}
+.deck-link:active{opacity:0.8}
 .card{background:#111;border-radius:16px;padding:20px;width:100%;max-width:360px}
 .card h2{font-size:0.95rem;margin-bottom:14px;color:#ccc}
 .card label{display:block;font-size:0.8rem;color:#888;margin-bottom:6px}
@@ -137,6 +151,16 @@ body{
 }
 @keyframes ans-spin{to{rotate:360deg}}
 @keyframes ans-breathe{from{opacity:0.35;scale:0.94}to{opacity:0.65;scale:1.06}}
+/* 曲が流れている間だけ、もう 1 枚の光を重ねる（逆向きに速く回り、伸び縮みも速い）。
+   音そのものには合わせられないので、拍のようには刻まない。止まっている間は消えて、上のいつもの光だけになる */
+.ans-stage::after{
+  content:'';position:absolute;inset:-20%;border-radius:50%;z-index:0;
+  background:conic-gradient(from 120deg,#4fc3f7,#ff6ec7,#7873f5,#4fc3f7);
+  filter:blur(30px);opacity:0;transition:opacity 0.8s ease;
+  animation:ans-spin 5s linear infinite reverse,ans-pulse 1.1s ease-in-out infinite alternate;
+}
+#answer.live .ans-stage::after{opacity:0.55}
+@keyframes ans-pulse{from{scale:0.9}to{scale:1.12}}
 /* 答えが出るときは、ジャケット→曲名→アーティスト→年の順にふわっと現れる */
 #answer.active .ans-stage{animation:ans-pop 0.5s cubic-bezier(0.2,0.8,0.3,1) both}
 #answer.active .ans-title{animation:ans-rise 0.5s ease-out 0.08s both}
@@ -145,7 +169,7 @@ body{
 @keyframes ans-pop{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
 @keyframes ans-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){
-  .ans-stage::before,#answer.active .ans-stage,#answer.active .ans-year,#answer.active .ans-title,#answer.active .ans-artist{animation:none}
+  .ans-stage::before,.ans-stage::after,#answer.active .ans-stage,#answer.active .ans-year,#answer.active .ans-title,#answer.active .ans-artist{animation:none}
 }
 .ans-jacket{
   width:min(56vw,240px);height:min(56vw,240px);
@@ -202,7 +226,7 @@ body{
 
 <!-- ===== SETTINGS ===== -->
 <div id="settings" class="screen active">
-  <div class="hdr"><h1>HITSTER</h1><span></span></div>
+  <div class="hdr"><div class="hdr-title"><h1>HITSTER</h1><span class="app-ver" id="app-ver"></span></div><span></span></div>
   <div class="s-body">
     <div class="card">
       <h2>Spotify 連携</h2>
@@ -236,6 +260,7 @@ body{
       </div>
       <p style="margin-top:8px;font-size:0.75rem;color:#888">「このブラウザ」なら、ランダム30秒でも曲の冒頭が聞こえません。画面を消すと音が止まることがあります。うまく鳴らないときは「Spotify アプリ」に切り替えてください。</p>
     </div>
+    <a class="deck-link" id="deck-link" href="deck.html">カードセットの情報</a>
     <details style="width:100%;max-width:360px">
       <summary style="color:#555;font-size:0.75rem;cursor:pointer">詳細設定</summary>
       <div class="card" style="margin-top:8px">
@@ -249,7 +274,7 @@ body{
 <!-- ===== SCANNER ===== -->
 <div id="scanner" class="screen">
   <div class="hdr">
-    <h1>HITSTER</h1>
+    <div class="hdr-title"><h1>HITSTER</h1><span class="app-ver" id="app-ver2"></span></div>
     <button class="hdr-btn" id="btn-gear" title="設定">&#9881;</button>
   </div>
   <div id="scanner-area">
@@ -295,6 +320,9 @@ body{
 <script src="https://sdk.scdn.co/spotify-player.js"></script>
 <script>
 // ==================== CONFIG ====================
+// スキャナーのバージョン。公開するたびに上げる（ヘッダーに出るので、スマホに新しい版が届いたか見分けられる）。
+// カードセットの版（deck.json の version）とは別もの
+const APP_VERSION = 'v2.0';
 const DEFAULT_CID = '26bdd4c156f045f484482bb23ae05e44';
 const REDIRECT = location.href.split('?')[0].split('#')[0];
 const SCOPES = 'streaming user-read-email user-read-private user-modify-playback-state user-read-playback-state';
@@ -878,6 +906,8 @@ function renderAnsToggle() {
   const b = $('btn-ans-toggle');
   b.style.display = playbackFinished && !canResume ? 'none' : '';
   b.innerHTML = playbackFinished ? '&#9654; 続きを再生' : isPaused ? '&#9654; 再開' : '&#9646;&#9646; 停止';
+  // 曲が流れている間だけ、ジャケットの後ろの光を活発にする
+  $('answer').classList.toggle('live', !!detectedTrackId && !playbackFinished && !isPaused);
 }
 
 // 答えの画面の停止ボタンを押したとき。30 秒で止まったあとなら、止まったところから曲の終わりまで流す
@@ -910,7 +940,7 @@ async function ansToggle() {
 let answerSeq = 0; // 答えの表示の世代。次のカードへ進んだあとに届いた情報を捨てるのに使う
 function closeAnswer() {
   answerSeq++;
-  $('answer').classList.remove('active');
+  $('answer').classList.remove('active', 'live');
   $('ans-link').removeAttribute('href');
   renderAnswer({ title: '', artist: '', year: '', cover: '', note: '' });
 }
@@ -1236,6 +1266,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ==================== INIT ====================
 (async () => {
+  for (const id of ['app-ver', 'app-ver2']) $(id).textContent = APP_VERSION;
   loadCardDb(); // 答え合わせ用のカードのデータは、起動時に読んでおく
   await handleCallback();
   await updateUI();
